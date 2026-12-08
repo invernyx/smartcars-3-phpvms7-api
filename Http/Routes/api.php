@@ -5,8 +5,11 @@ use \Modules\SmartCARS3phpVMS7Api\Http\Controllers\Api\PirepsController;
 use \Modules\SmartCARS3phpVMS7Api\Http\Controllers\Api\FlightsController;
 use \Modules\SmartCARS3phpVMS7Api\Http\Controllers\Api\AnalysesController;
 use \Modules\SmartCARS3phpVMS7Api\Http\Controllers\Api\AutoUpdateController;
+use \Modules\SmartCARS3phpVMS7Api\Http\Controllers\Api\SmartcarsRegisterController;
+use \Modules\SmartCARS3phpVMS7Api\Http\Controllers\Api\SmartcarsTokenController;
 use \Modules\SmartCARS3phpVMS7Api\Http\Middleware\SCAuth;
 use \Modules\SmartCARS3phpVMS7Api\Http\Middleware\SCHeaders;
+use \Modules\SmartCARS3phpVMS7Api\Http\Middleware\SCSigned;
 
 /**
  * This is publicly accessible
@@ -24,6 +27,10 @@ Route::group(['middleware' => [SCHeaders::class]], function() {
     Route::match(['post', 'options'], '/pilot/resume', [PilotController::class, 'resume']);
     Route::match(['post', 'options'], '/pilot/verify', [PilotController::class, 'verify']);
     Route::match(['post', 'options'], '/auto-update', [AutoUpdateController::class, 'receive'])->defaults('scCapability', 'auto-update')->defaults('scCapabilitySetting', 'smartcars.auto_update');
+    Route::match(['post', 'options'], '/smartcars/register', [SmartcarsRegisterController::class, 'register'])->middleware(SCSigned::class.':register')->defaults('scCapability', 'smartcars-register')->defaults('scCapabilitySetting', ['smartcars-register' => ['smartcars.register', 'smartcars.tokens']]);
+    Route::match(['post', 'options'], '/smartcars/token', [SmartcarsTokenController::class, 'token'])->middleware(SCSigned::class.':token')->defaults('scCapability', 'smartcars-tokens')->defaults('scCapabilitySetting', 'smartcars.tokens');
+    Route::match(['post', 'options'], '/smartcars/token/exchange', [SmartcarsTokenController::class, 'exchange'])->middleware(SCSigned::class.':exchange')->defaults('scCapability', 'smartcars-tokens')->defaults('scCapabilitySetting', 'smartcars.tokens');
+    Route::match(['post', 'options'], '/smartcars/token/revoke', [SmartcarsTokenController::class, 'revoke'])->middleware(SCSigned::class.':revoke')->defaults('scCapability', 'smartcars-tokens')->defaults('scCapabilitySetting', 'smartcars.tokens');
     Route::group(['middleware' => [SCAuth::class]], function() {
         Route::match(['get', 'options'], '/pilot/statistics', [PilotController::class, 'statistics']);
         Route::group(['prefix' => '/data', 'controller' => DataController::class], function () {

@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Modules\SmartCARS3phpVMS7Api\Support\FieldExtensions;
 use Modules\SmartCARS3phpVMS7Api\Support\PilotState;
 use Modules\SmartCARS3phpVMS7Api\Support\RankLevel;
+use Modules\SmartCARS3phpVMS7Api\Support\SmartcarsTokens;
 
 /**
  * class ApiController
@@ -25,7 +26,7 @@ class PilotController extends Controller
     private const LOGIN_FAILED_ATTEMPTS_DECAY_SECONDS = 60;
     private const LOGIN_LIMITER_PREFIX = 'smartcars-login:';
 
-    private function retrieveUserInformation(User $user)
+    private function retrieveUserInformation(User $user, ?string $session)
     {
 
         $name = explode(' ', $user['name']);
@@ -49,7 +50,9 @@ class PilotController extends Controller
             'rankImage' => $rank?->image_url,
             'rankLevel' => RankLevel::of($rank),
             'avatar'    => $user->resolveAvatarUrl(),
-            'session'   => $user->api_key
+            // A smartCARS token is answered back, never the API key read from the pilot: the key
+            // would turn a revocable token into the pilot's lasting key.
+            'session'   => SmartcarsTokens::sessionToAnswer($session, $user->api_key)
         ];
         $extensions = $this->pilotExtensions($user);
         if ($extensions !== null) {
@@ -57,9 +60,9 @@ class PilotController extends Controller
         }
         return $information;
     }
-    private function signIn(User $user)
+    private function signIn(User $user, ?string $session)
     {
-        return PilotState::refusal($user) ?? response()->json($this->retrieveUserInformation($user));
+        return PilotState::refusal($user) ?? response()->json($this->retrieveUserInformation($user, $session));
     }
     private function isPasswordOrApiKey(User $user, $password): bool
     {
@@ -71,12 +74,19 @@ class PilotController extends Controller
         }
         return is_string($user['api_key']) && $user['api_key'] !== '' && hash_equals($user['api_key'], $password);
     }
-    private function userBySession(Request $request): ?User
+    private function presentedSession(Request $request): ?string
     {
         $session = $request->input('session');
         // A missing session would match a pilot without an API key (where api_key is null)
-        if (!is_string($session) || $session === '') {
+        return is_string($session) && $session !== '' ? $session : null;
+    }
+    private function userBySession(?string $session): ?User
+    {
+        if ($session === null) {
             return null;
+        }
+        if (SmartcarsTokens::isTokenShaped($session)) {
+            return SmartcarsTokens::userFor($session, true)?->load('airline', 'rank');
         }
         try {
             return User::withTrashed()->where('api_key', $session)->with('airline', 'rank')->firstOrFail();
@@ -117,7 +127,7 @@ class PilotController extends Controller
         }
         if ($this->isPasswordOrApiKey($user, $request->input('password'))) {
             RateLimiter::clear($limiterKey);
-            return $this->signIn($user);
+            return $this->signIn($user, $user->api_key);
         }
         RateLimiter::hit($limiterKey, self::LOGIN_FAILED_ATTEMPTS_DECAY_SECONDS);
         return response()->json(['message' => 'The username or password is incorrect'], 401);
@@ -133,11 +143,12 @@ class PilotController extends Controller
     public function resume(Request $request)
     {
 
-        $user = $this->userBySession($request);
+        $session = $this->presentedSession($request);
+        $user = $this->userBySession($session);
         if ($user === null) {
             return response()->json(['message' => 'The session is not valid'], 401);
         }
-        return $this->signIn($user);
+        return $this->signIn($user, $session);
 
     }
     public function statistics(Request $request)
@@ -158,12 +169,13 @@ class PilotController extends Controller
      */
     public function verify(Request $request)
     {
-        $user = $this->userBySession($request);
+        $session = $this->presentedSession($request);
+        $user = $this->userBySession($session);
         if ($user === null || PilotState::refusal($user) !== null) {
             return response('', 401);
         }
         Log::debug("User Found with Verify");
-        return response()->json($this->retrieveUserInformation($user));
+        return response()->json($this->retrieveUserInformation($user, $session));
     }
 
 }

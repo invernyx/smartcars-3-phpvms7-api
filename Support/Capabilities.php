@@ -9,11 +9,17 @@ use Illuminate\Support\Facades\Route;
  */
 class Capabilities
 {
+    /**
+     * Their routes accept only requests smartCARS signed, which nothing can verify without a bundled key.
+     */
+    public const SIGNED_CAPABILITIES = ['smartcars-register', 'smartcars-tokens'];
+
     private const ROUTE_PREFIX = 'api/smartcars';
 
     /**
-     * scCapability is a capability or a list of them; scCapabilitySetting is the setting gating a single
-     * capability, or a map from capability to setting for a list.
+     * scCapability is a capability or a list of them; scCapabilitySetting is the setting (or the list of
+     * settings) gating all of them, or a map from capability to its setting or list of settings. A
+     * capability is allowed while every one of its settings is on.
      */
     public static function allowed(array $routeDefaults): array
     {
@@ -23,11 +29,16 @@ class Capabilities
         }
         $setting = $routeDefaults['scCapabilitySetting'] ?? null;
         $capabilities = (array) $capability;
-        $settings = is_array($setting) ? $setting : array_fill_keys($capabilities, $setting);
+        if (SmartcarsKeys::PUBLIC_KEYS === []) {
+            $capabilities = array_diff($capabilities, self::SIGNED_CAPABILITIES);
+        }
+        $settings = is_array($setting) && !array_is_list($setting)
+            ? $setting
+            : array_fill_keys($capabilities, $setting);
 
         return array_values(array_filter(
             $capabilities,
-            fn ($name) => ($settings[$name] ?? null) === null || setting($settings[$name], false)
+            fn ($name) => self::areAllOn((array) ($settings[$name] ?? []))
         ));
     }
 
@@ -43,5 +54,28 @@ class Capabilities
         sort($capabilities);
 
         return array_values($capabilities);
+    }
+
+    private static function areAllOn(array $settings): bool
+    {
+        foreach ($settings as $setting) {
+            if (!self::isOn($setting)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static function isOn(string $setting): bool
+    {
+        // setting() caches a value for a day in production: these two are read uncached, so their
+        // capabilities stop being advertised as soon as a switch changes. Registration also follows
+        // phpVMS's own registration switches.
+        return match ($setting) {
+            ScSettings::REGISTER => ScSettings::isRegistrationOpen(),
+            ScSettings::TOKENS   => ScSettings::areTokensOn(),
+            default              => (bool) setting($setting, false),
+        };
     }
 }
