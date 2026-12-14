@@ -348,7 +348,7 @@ smartCARS may send the flight updates of several pilots in one request with `POS
 - `update`: the body of `flights/update` for one of that pilot's flights
 - `events` (optional): the `events` array of `flights/events` for the same flight; the flight is the update's `uuid`
 
-A request carries 1 to 50 entries. A body that is not that shape (no `updates` array, an empty one, more than 50 entries, or an entry that is not an object with an `update` object) answers `422` with `invalid_request` and changes nothing.
+A request carries 1 to 50 entries. A body without an `updates` array, with an empty one or with more than 50 entries answers `422` with `invalid_request` and changes nothing. An entry that is not an object with an `update` object gets `422` `invalid_request` as its own result, and the other entries are applied.
 
 Otherwise the answer is `200` `{ results: [ { status, body, events } ] }`, one result per entry, in the order sent. `status` and `body` are what `flights/update` would have answered for the entry sent alone with its token, so `401` for a missing or invalid token, the pilot state refusals (`409` `pilot_pending`, `403` `pilot_rejected` or `pilot_suspended`), `404` `no_active_flight` for a flight that is not the pilot's, and the error a malformed field causes (a `500`, for example). An applied update, which `flights/update` answers with an empty `200`, has an empty object as its `body`. When the entry has `events` and its token is accepted, `events` is the result `flights/events` would have answered, `{ status, body }`; the events are stored whether or not the update was applied. One bad entry never stops the others: each entry is checked and applied on its own, in order.
 

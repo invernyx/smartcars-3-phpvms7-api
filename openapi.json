@@ -1329,7 +1329,7 @@
                                                             },
                                                             "body": {
                                                                 "type": "object",
-                                                                "description": "The body the single route would have answered; an empty object for an applied update"
+                                                                "description": "The body /flights/events would have answered, {\"status\": 200} when the lines were stored"
                                                             }
                                                         },
                                                         "description": "Present when the entry has events and its token was accepted: what /flights/events would have answered"
@@ -1354,7 +1354,7 @@
                         }
                     },
                     "422": {
-                        "description": "422 - updates is not an array, is empty or has more than 50 entries, or an entry is not an object with an update object; nothing is applied",
+                        "description": "422 - updates is not an array, is empty or has more than 50 entries; nothing is applied. An entry that is not an object with an update object gets 422 invalid_request as its own result instead, and the others are applied",
                         "content": {
                             "application/json": {
                                 "schema": {

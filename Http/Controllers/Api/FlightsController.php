@@ -1706,12 +1706,8 @@ class FlightsController extends Controller
     public function updateBatch(Request $request): JsonResponse
     {
         $updates = $request->input('updates');
-        if (!$this->isUpdateBatch($updates)) {
-            return $this->refusal(
-                'updates must be a non-empty array of at most '.self::FLIGHT_UPDATE_BATCH_MAX.' entries, each with an update object',
-                'invalid_request',
-                422
-            );
+        if (!is_array($updates) || !array_is_list($updates) || count($updates) === 0 || count($updates) > self::FLIGHT_UPDATE_BATCH_MAX) {
+            return $this->refusal('updates must be a non-empty array of at most '.self::FLIGHT_UPDATE_BATCH_MAX.' entries', 'invalid_request', 422);
         }
 
         $results = [];
@@ -1721,21 +1717,11 @@ class FlightsController extends Controller
         return response()->json(['results' => $results]);
     }
 
-    private function isUpdateBatch($updates): bool
+    private function applyBatchEntry($entry, Request $request): array
     {
-        if (!is_array($updates) || !array_is_list($updates) || count($updates) === 0 || count($updates) > self::FLIGHT_UPDATE_BATCH_MAX) {
-            return false;
+        if (!is_array($entry) || !is_array($entry['update'] ?? null)) {
+            return $this->batchResult($this->refusal('Each entry must be an object with an update object', 'invalid_request', 422));
         }
-        foreach ($updates as $entry) {
-            if (!is_array($entry) || !is_array($entry['update'] ?? null)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private function applyBatchEntry(array $entry, Request $request): array
-    {
         $token = $entry['token'] ?? null;
         $pilot = PilotTokens::pilotFor(is_string($token) ? $token : null);
         if (!$pilot instanceof User) {
@@ -1772,11 +1758,12 @@ class FlightsController extends Controller
         if ($response === null) {
             return ['status' => 200, 'body' => new \stdClass()];
         }
+        $status = $response->getStatusCode();
         $body = json_decode((string) $response->getContent());
-        return [
-            'status' => $response->getStatusCode(),
-            'body'   => is_object($body) ? $body : (object) ['message' => self::SERVER_ERROR_MESSAGE],
-        ];
+        if (!is_object($body)) {
+            $body = $status >= 400 ? (object) ['message' => self::SERVER_ERROR_MESSAGE] : new \stdClass();
+        }
+        return ['status' => $status, 'body' => $body];
     }
 
     /**
