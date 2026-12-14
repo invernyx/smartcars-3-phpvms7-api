@@ -31,6 +31,7 @@ Route::group(['middleware' => [SCHeaders::class]], function() {
     Route::match(['post', 'options'], '/smartcars/token', [SmartcarsTokenController::class, 'token'])->middleware(SCSigned::class.':token')->defaults('scCapability', 'smartcars-tokens')->defaults('scCapabilitySetting', 'smartcars.tokens');
     Route::match(['post', 'options'], '/smartcars/token/exchange', [SmartcarsTokenController::class, 'exchange'])->middleware(SCSigned::class.':exchange')->defaults('scCapability', 'smartcars-tokens')->defaults('scCapabilitySetting', 'smartcars.tokens');
     Route::match(['post', 'options'], '/smartcars/token/revoke', [SmartcarsTokenController::class, 'revoke'])->middleware(SCSigned::class.':revoke')->defaults('scCapability', 'smartcars-tokens')->defaults('scCapabilitySetting', 'smartcars.tokens');
+    Route::match(['post', 'options'], '/flights/update/batch', [FlightsController::class, 'updateBatch'])->defaults('scCapability', 'flight-update-batch');
     Route::group(['middleware' => [SCAuth::class]], function() {
         Route::match(['get', 'options'], '/pilot/statistics', [PilotController::class, 'statistics']);
         Route::group(['prefix' => '/data', 'controller' => DataController::class], function () {

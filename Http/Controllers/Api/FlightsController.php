@@ -43,6 +43,7 @@ use App\Services\FlightService;
 use App\Services\PirepService;
 use App\Services\UserService;
 use Carbon\Carbon;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -56,7 +57,9 @@ use Modules\SmartCARS3phpVMS7Api\Models\PirepLog;
 use Modules\SmartCARS3phpVMS7Api\Providers\AppServiceProvider;
 use Modules\SmartCARS3phpVMS7Api\Support\FieldExtensions;
 use Modules\SmartCARS3phpVMS7Api\Support\FreeFlightPlaceholders;
+use Modules\SmartCARS3phpVMS7Api\Support\PilotTokens;
 use Modules\SmartCARS3phpVMS7Api\Support\ScSettings;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /**
  * class ApiController
@@ -109,6 +112,8 @@ class FlightsController extends Controller
         PirepStatus::LANDING,
     ];
     private const FLIGHT_EVENTS_MAX = 100;
+    private const FLIGHT_UPDATE_BATCH_MAX = 50;
+    private const SERVER_ERROR_MESSAGE = 'Server Error';
     private const FLIGHT_EVENT_TYPES = ['info', 'event', 'comment'];
     private const FLIGHT_EVENT_ID_PREFIX = 'scev';
     private const FLIGHT_EVENT_ID_HASH_LENGTH = 32;
@@ -1692,6 +1697,86 @@ class FlightsController extends Controller
     public function update(Request $request)
     {
         return $this->applyUpdate(Auth::user(), $request->all(), $request);
+    }
+
+    /**
+     * Each entry is checked and applied as its own flights/update (and flights/events) request would
+     * be, with its own pilot's token, so one bad entry never stops the others.
+     */
+    public function updateBatch(Request $request): JsonResponse
+    {
+        $updates = $request->input('updates');
+        if (!$this->isUpdateBatch($updates)) {
+            return $this->refusal(
+                'updates must be a non-empty array of at most '.self::FLIGHT_UPDATE_BATCH_MAX.' entries, each with an update object',
+                'invalid_request',
+                422
+            );
+        }
+
+        $results = [];
+        foreach ($updates as $entry) {
+            $results[] = $this->applyBatchEntry($entry, $request);
+        }
+        return response()->json(['results' => $results]);
+    }
+
+    private function isUpdateBatch($updates): bool
+    {
+        if (!is_array($updates) || !array_is_list($updates) || count($updates) === 0 || count($updates) > self::FLIGHT_UPDATE_BATCH_MAX) {
+            return false;
+        }
+        foreach ($updates as $entry) {
+            if (!is_array($entry) || !is_array($entry['update'] ?? null)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function applyBatchEntry(array $entry, Request $request): array
+    {
+        $token = $entry['token'] ?? null;
+        $pilot = PilotTokens::pilotFor(is_string($token) ? $token : null);
+        if (!$pilot instanceof User) {
+            return $this->batchResult($pilot);
+        }
+        // As SCAuth does for a single request, for anything phpVMS runs on the way that reads the signed-in user
+        Auth::setUser($pilot);
+
+        $update = $entry['update'];
+        $result = $this->batchResult($this->answerOf($request, fn () => $this->applyUpdate($pilot, $update, $request)));
+        if (array_key_exists('events', $entry)) {
+            $events = ['uuid' => $update['uuid'] ?? null, 'events' => $entry['events']];
+            $result['events'] = $this->batchResult($this->answerOf($request, fn () => $this->applyEvents($pilot, $events, $request)));
+        }
+        return $result;
+    }
+
+    /**
+     * What the single route would have answered, an exception included: phpVMS's handler logs and renders it.
+     */
+    private function answerOf(Request $request, callable $apply): ?SymfonyResponse
+    {
+        try {
+            return $apply();
+        } catch (\Throwable $e) {
+            $handler = app(ExceptionHandler::class);
+            $handler->report($e);
+            return $handler->render($request, $e);
+        }
+    }
+
+    private function batchResult(?SymfonyResponse $response): array
+    {
+        if ($response === null) {
+            return ['status' => 200, 'body' => new \stdClass()];
+        }
+        $body = json_decode((string) $response->getContent());
+        return [
+            'status' => $response->getStatusCode(),
+            'body'   => is_object($body) ? $body : (object) ['message' => self::SERVER_ERROR_MESSAGE],
+        ];
     }
 
     /**
