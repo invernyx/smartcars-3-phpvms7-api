@@ -113,6 +113,7 @@ class FlightsController extends Controller
     ];
     private const FLIGHT_EVENTS_MAX = 100;
     private const FLIGHT_UPDATE_BATCH_MAX = 50;
+    private const FLIGHT_UPDATE_BATCH_MAX_INVALID_TOKENS = 3;
     private const SERVER_ERROR_MESSAGE = 'Server Error';
     private const FLIGHT_EVENT_TYPES = ['info', 'event', 'comment'];
     private const FLIGHT_EVENT_ID_PREFIX = 'scev';
@@ -1701,7 +1702,8 @@ class FlightsController extends Controller
 
     /**
      * Each entry is checked and applied as its own flights/update (and flights/events) request would
-     * be, with its own pilot's token, so one bad entry never stops the others.
+     * be, with its own pilot's token, so one bad entry never stops the others. Every token is checked
+     * before any entry is applied, so one request cannot be used to try many guessed tokens.
      */
     public function updateBatch(Request $request): JsonResponse
     {
@@ -1710,20 +1712,42 @@ class FlightsController extends Controller
             return $this->refusal('updates must be a non-empty array of at most '.self::FLIGHT_UPDATE_BATCH_MAX.' entries', 'invalid_request', 422);
         }
 
+        $pilots = array_map(fn ($entry) => $this->batchEntryPilot($entry, $request), $updates);
+        $invalidTokenCount = count(array_filter($pilots, fn ($pilot) => $pilot instanceof SymfonyResponse && $pilot->getStatusCode() === 401));
+        if ($invalidTokenCount > self::FLIGHT_UPDATE_BATCH_MAX_INVALID_TOKENS) {
+            return $this->refusal('More than '.self::FLIGHT_UPDATE_BATCH_MAX_INVALID_TOKENS.' entries carry an invalid token', 'too_many_invalid_tokens', 401);
+        }
+
         $results = [];
-        foreach ($updates as $entry) {
-            $results[] = $this->applyBatchEntry($entry, $request);
+        foreach ($updates as $index => $entry) {
+            $results[] = $this->applyBatchEntry($entry, $pilots[$index], $request);
         }
         return response()->json(['results' => $results]);
     }
 
-    private function applyBatchEntry($entry, Request $request): array
+    private function isBatchEntryShaped($entry): bool
     {
-        if (!is_array($entry) || !is_array($entry['update'] ?? null)) {
-            return $this->batchResult($this->refusal('Each entry must be an object with an update object', 'invalid_request', 422));
+        return is_array($entry) && is_array($entry['update'] ?? null);
+    }
+
+    private function batchEntryPilot($entry, Request $request): User|SymfonyResponse|null
+    {
+        if (!$this->isBatchEntryShaped($entry)) {
+            return null;
         }
         $token = $entry['token'] ?? null;
-        $pilot = PilotTokens::pilotFor(is_string($token) ? $token : null);
+        try {
+            return PilotTokens::pilotFor(is_string($token) ? $token : null);
+        } catch (\Throwable $e) {
+            return $this->renderedThrowable($request, $e);
+        }
+    }
+
+    private function applyBatchEntry($entry, User|SymfonyResponse|null $pilot, Request $request): array
+    {
+        if (!$this->isBatchEntryShaped($entry)) {
+            return $this->batchResult($this->refusal('Each entry must be an object with an update object', 'invalid_request', 422));
+        }
         if (!$pilot instanceof User) {
             return $this->batchResult($pilot);
         }
@@ -1747,10 +1771,15 @@ class FlightsController extends Controller
         try {
             return $apply();
         } catch (\Throwable $e) {
-            $handler = app(ExceptionHandler::class);
-            $handler->report($e);
-            return $handler->render($request, $e);
+            return $this->renderedThrowable($request, $e);
         }
+    }
+
+    private function renderedThrowable(Request $request, \Throwable $e): SymfonyResponse
+    {
+        $handler = app(ExceptionHandler::class);
+        $handler->report($e);
+        return $handler->render($request, $e);
     }
 
     private function batchResult(?SymfonyResponse $response): array

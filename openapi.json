@@ -1246,7 +1246,7 @@
             "post": {
                 "summary": "Update Flights in a Batch",
                 "security": [],
-                "description": "Apply the flight updates of several pilots in one request. The request carries no Authorization header: each entry carries its own pilot's session as token and is checked as a single request with that session would be (an invalid token answers 401, a pilot who may no longer fly the pilot state refusals). Each entry's update is applied as /flights/update applies it, and its events, when present, as /flights/events stores them for the update's uuid. One bad entry never stops the others: each result is what the single route would have answered for that entry alone (capability flight-update-batch).",
+                "description": "Apply the flight updates of several pilots in one request. The request carries no Authorization header: each entry carries its own pilot's session as token and is checked as a single request with that session would be (an invalid token answers 401, a pilot who may no longer fly the pilot state refusals). Each entry's update is applied as /flights/update applies it, and its events, when present, as /flights/events stores them for the update's uuid. One bad entry never stops the others: each result is what the single route would have answered for that entry alone (capability flight-update-batch). Every token is checked before any entry is applied: when more than 3 entries carry a missing or invalid token, the whole request answers 401 too_many_invalid_tokens and nothing is applied (a pilot state refusal does not count).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -1338,6 +1338,17 @@
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "401 - More than 3 entries carry a missing or invalid token (`too_many_invalid_tokens`); nothing is applied",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "$ref": "#/components/schemas/Error"
                                 }
                             }
                         }
@@ -4124,7 +4135,7 @@
                     },
                     "code": {
                         "type": "string",
-                        "description": "A stable code for the reason, sent with the refusals this module knows: aircraft_not_available, aircraft_not_at_airport, aircraft_not_allowed, pilot_not_at_airport, free_flights_disabled, unknown_departure_airport, unknown_arrival_airport, start_in_progress, no_aircraft, flight_already_booked, aircraft_already_booked, booking_limit, booking_not_found, no_active_flight, flight_not_in_progress, flight_already_filed, diversion_disabled, unknown_airport, invalid_request, pilot_pending, pilot_rejected, pilot_suspended, too_many_attempts, signature_refused, invalid_token, registration_closed, registration_unavailable, email_registered, too_many_registrations, registration_failed, tokens_disabled, token_failed. Every secured route also refuses a pilot who may no longer fly: 409 pilot_pending, 403 pilot_rejected, 403 pilot_suspended. Any route may send any code, and a backend may send codes outside this list, so a client falls back to the message for a code it does not know. Absent when the reason has no code"
+                        "description": "A stable code for the reason, sent with the refusals this module knows: aircraft_not_available, aircraft_not_at_airport, aircraft_not_allowed, pilot_not_at_airport, free_flights_disabled, unknown_departure_airport, unknown_arrival_airport, start_in_progress, no_aircraft, flight_already_booked, aircraft_already_booked, booking_limit, booking_not_found, no_active_flight, flight_not_in_progress, flight_already_filed, diversion_disabled, unknown_airport, invalid_request, pilot_pending, pilot_rejected, pilot_suspended, too_many_attempts, signature_refused, invalid_token, registration_closed, registration_unavailable, email_registered, too_many_registrations, registration_failed, tokens_disabled, token_failed, too_many_invalid_tokens. Every secured route also refuses a pilot who may no longer fly: 409 pilot_pending, 403 pilot_rejected, 403 pilot_suspended. Any route may send any code, and a backend may send codes outside this list, so a client falls back to the message for a code it does not know. Absent when the reason has no code"
                     }
                 }
             },
