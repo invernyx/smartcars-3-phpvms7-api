@@ -44,6 +44,7 @@ use App\Services\PirepService;
 use App\Services\UserService;
 use Carbon\Carbon;
 use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -390,7 +391,12 @@ class FlightsController extends Controller
 
     public function events(Request $request)
     {
-        $pirep = Pirep::where(['id' => $request->input('uuid'), 'user_id' => Auth::id()])->first();
+        return $this->applyEvents(Auth::user(), $request->all(), $request);
+    }
+
+    private function applyEvents(User $pilot, array $input, Request $request): JsonResponse
+    {
+        $pirep = Pirep::where(['id' => $input['uuid'] ?? null, 'user_id' => $pilot->id])->first();
         if ($pirep === null) {
             return $this->refusal('No active flight', 'no_active_flight', 404);
         }
@@ -398,7 +404,7 @@ class FlightsController extends Controller
             return $this->refusal('This flight is not in progress', 'flight_not_in_progress', 409);
         }
 
-        $events = $request->input('events');
+        $events = $input['events'] ?? null;
         if (!is_array($events) || !array_is_list($events) || count($events) === 0 || count($events) > self::FLIGHT_EVENTS_MAX) {
             return $this->refusal('events must be a non-empty array of at most '.self::FLIGHT_EVENTS_MAX.' entries', 'invalid_request', 422);
         }
@@ -1685,9 +1691,16 @@ class FlightsController extends Controller
     }
     public function update(Request $request)
     {
-        $input = $request->all();
+        return $this->applyUpdate(Auth::user(), $request->all(), $request);
+    }
+
+    /**
+     * Null when the update was applied: the single route has always answered an empty 200 then.
+     */
+    private function applyUpdate(User $pilot, array $input, Request $request): ?JsonResponse
+    {
         // Check if there's an active flight under that bid.
-        $pirep = Pirep::where(['id' => $input['uuid'], 'user_id' => Auth::id()])->first();
+        $pirep = Pirep::where(['id' => $input['uuid'], 'user_id' => $pilot->id])->first();
         // if no pirep, return a 404
         if ($pirep === null) {
             return $this->refusal('No active flight', 'no_active_flight', 404);
@@ -1804,6 +1817,7 @@ class FlightsController extends Controller
             $row->fuel = round($fuel, 2);
         }
         $row->save();
+        return null;
     }
 
     private function finiteNumber($value): ?float
