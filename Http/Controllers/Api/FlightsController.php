@@ -1727,7 +1727,9 @@ class FlightsController extends Controller
 
     private function isBatchEntryShaped($entry): bool
     {
-        return is_array($entry) && is_array($entry['update'] ?? null);
+        $update = is_array($entry) ? ($entry['update'] ?? null) : null;
+        // An empty object decodes to [], the same as an empty list
+        return is_array($update) && $update !== [] && !array_is_list($update);
     }
 
     private function batchEntryPilot($entry, Request $request): User|SymfonyResponse|null
