@@ -43,7 +43,9 @@ use App\Services\FlightService;
 use App\Services\PirepService;
 use App\Services\UserService;
 use Carbon\Carbon;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -55,7 +57,9 @@ use Modules\SmartCARS3phpVMS7Api\Models\PirepLog;
 use Modules\SmartCARS3phpVMS7Api\Providers\AppServiceProvider;
 use Modules\SmartCARS3phpVMS7Api\Support\FieldExtensions;
 use Modules\SmartCARS3phpVMS7Api\Support\FreeFlightPlaceholders;
+use Modules\SmartCARS3phpVMS7Api\Support\PilotTokens;
 use Modules\SmartCARS3phpVMS7Api\Support\ScSettings;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /**
  * class ApiController
@@ -108,6 +112,9 @@ class FlightsController extends Controller
         PirepStatus::LANDING,
     ];
     private const FLIGHT_EVENTS_MAX = 100;
+    private const FLIGHT_UPDATE_BATCH_MAX = 50;
+    private const FLIGHT_UPDATE_BATCH_MAX_INVALID_TOKENS = 3;
+    private const SERVER_ERROR_MESSAGE = 'Server Error';
     private const FLIGHT_EVENT_TYPES = ['info', 'event', 'comment'];
     private const FLIGHT_EVENT_ID_PREFIX = 'scev';
     private const FLIGHT_EVENT_ID_HASH_LENGTH = 32;
@@ -390,7 +397,12 @@ class FlightsController extends Controller
 
     public function events(Request $request)
     {
-        $pirep = Pirep::where(['id' => $request->input('uuid'), 'user_id' => Auth::id()])->first();
+        return $this->applyEvents(Auth::user(), $request->all(), $request);
+    }
+
+    private function applyEvents(User $pilot, array $input, Request $request): JsonResponse
+    {
+        $pirep = Pirep::where(['id' => $input['uuid'] ?? null, 'user_id' => $pilot->id])->first();
         if ($pirep === null) {
             return $this->refusal('No active flight', 'no_active_flight', 404);
         }
@@ -398,7 +410,7 @@ class FlightsController extends Controller
             return $this->refusal('This flight is not in progress', 'flight_not_in_progress', 409);
         }
 
-        $events = $request->input('events');
+        $events = $input['events'] ?? null;
         if (!is_array($events) || !array_is_list($events) || count($events) === 0 || count($events) > self::FLIGHT_EVENTS_MAX) {
             return $this->refusal('events must be a non-empty array of at most '.self::FLIGHT_EVENTS_MAX.' entries', 'invalid_request', 422);
         }
@@ -1685,9 +1697,113 @@ class FlightsController extends Controller
     }
     public function update(Request $request)
     {
-        $input = $request->all();
+        return $this->applyUpdate(Auth::user(), $request->all(), $request);
+    }
+
+    /**
+     * Each entry is checked and applied as its own flights/update (and flights/events) request would
+     * be, with its own pilot's token, so one bad entry never stops the others. Every token is checked
+     * before any entry is applied, so one request cannot be used to try many guessed tokens.
+     */
+    public function updateBatch(Request $request): JsonResponse
+    {
+        $updates = $request->input('updates');
+        if (!is_array($updates) || !array_is_list($updates) || count($updates) === 0 || count($updates) > self::FLIGHT_UPDATE_BATCH_MAX) {
+            return $this->refusal('updates must be a non-empty array of at most '.self::FLIGHT_UPDATE_BATCH_MAX.' entries', 'invalid_request', 422);
+        }
+
+        $pilots = array_map(fn ($entry) => $this->batchEntryPilot($entry, $request), $updates);
+        $invalidTokenCount = count(array_filter($pilots, fn ($pilot) => $pilot instanceof SymfonyResponse && $pilot->getStatusCode() === 401));
+        if ($invalidTokenCount > self::FLIGHT_UPDATE_BATCH_MAX_INVALID_TOKENS) {
+            return $this->refusal('More than '.self::FLIGHT_UPDATE_BATCH_MAX_INVALID_TOKENS.' entries carry an invalid token', 'too_many_invalid_tokens', 401);
+        }
+
+        $results = [];
+        foreach ($updates as $index => $entry) {
+            $results[] = $this->applyBatchEntry($entry, $pilots[$index], $request);
+        }
+        return response()->json(['results' => $results]);
+    }
+
+    private function isBatchEntryShaped($entry): bool
+    {
+        $update = is_array($entry) ? ($entry['update'] ?? null) : null;
+        // An empty object decodes to [], the same as an empty list
+        return is_array($update) && $update !== [] && !array_is_list($update);
+    }
+
+    private function batchEntryPilot($entry, Request $request): User|SymfonyResponse|null
+    {
+        if (!$this->isBatchEntryShaped($entry)) {
+            return null;
+        }
+        $token = $entry['token'] ?? null;
+        try {
+            return PilotTokens::pilotFor(is_string($token) ? $token : null);
+        } catch (\Throwable $e) {
+            return $this->renderedThrowable($request, $e);
+        }
+    }
+
+    private function applyBatchEntry($entry, User|SymfonyResponse|null $pilot, Request $request): array
+    {
+        if (!$this->isBatchEntryShaped($entry)) {
+            return $this->batchResult($this->refusal('Each entry must be an object with an update object', 'invalid_request', 422));
+        }
+        if (!$pilot instanceof User) {
+            return $this->batchResult($pilot);
+        }
+        // As SCAuth does for a single request, for anything phpVMS runs on the way that reads the signed-in user
+        Auth::setUser($pilot);
+
+        $update = $entry['update'];
+        $result = $this->batchResult($this->answerOf($request, fn () => $this->applyUpdate($pilot, $update, $request)));
+        if (array_key_exists('events', $entry)) {
+            $events = ['uuid' => $update['uuid'] ?? null, 'events' => $entry['events']];
+            $result['events'] = $this->batchResult($this->answerOf($request, fn () => $this->applyEvents($pilot, $events, $request)));
+        }
+        return $result;
+    }
+
+    /**
+     * What the single route would have answered, an exception included: phpVMS's handler logs and renders it.
+     */
+    private function answerOf(Request $request, callable $apply): ?SymfonyResponse
+    {
+        try {
+            return $apply();
+        } catch (\Throwable $e) {
+            return $this->renderedThrowable($request, $e);
+        }
+    }
+
+    private function renderedThrowable(Request $request, \Throwable $e): SymfonyResponse
+    {
+        $handler = app(ExceptionHandler::class);
+        $handler->report($e);
+        return $handler->render($request, $e);
+    }
+
+    private function batchResult(?SymfonyResponse $response): array
+    {
+        if ($response === null) {
+            return ['status' => 200, 'body' => new \stdClass()];
+        }
+        $status = $response->getStatusCode();
+        $body = json_decode((string) $response->getContent());
+        if (!is_object($body)) {
+            $body = $status >= 400 ? (object) ['message' => self::SERVER_ERROR_MESSAGE] : new \stdClass();
+        }
+        return ['status' => $status, 'body' => $body];
+    }
+
+    /**
+     * Null when the update was applied: the single route has always answered an empty 200 then.
+     */
+    private function applyUpdate(User $pilot, array $input, Request $request): ?JsonResponse
+    {
         // Check if there's an active flight under that bid.
-        $pirep = Pirep::where(['id' => $input['uuid'], 'user_id' => Auth::id()])->first();
+        $pirep = Pirep::where(['id' => $input['uuid'], 'user_id' => $pilot->id])->first();
         // if no pirep, return a 404
         if ($pirep === null) {
             return $this->refusal('No active flight', 'no_active_flight', 404);
@@ -1804,6 +1920,7 @@ class FlightsController extends Controller
             $row->fuel = round($fuel, 2);
         }
         $row->save();
+        return null;
     }
 
     private function finiteNumber($value): ?float
